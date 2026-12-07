@@ -19,14 +19,18 @@ const KINDS: { value: GameDataType; label: string; search: string; placeholder: 
 ];
 
 const NATURE_STATS = ['攻击', '防御', '特攻', '特防', '速度'];
+const NATURE_FILTERS = [
+    { value: 'balance', label: '平衡发展' },
+    ...NATURE_STATS.map((stat) => ({ value: `boost:${stat}`, label: `提升${stat}` })),
+    ...NATURE_STATS.map((stat) => ({ value: `lower:${stat}`, label: `降低${stat}` })),
+];
 
 const kind = ref<GameDataType>('monster');
 const monsterQuery = ref('');
 const mintmarkQuery = ref('');
 const natureQuery = ref('');
 const featureQuery = ref('');
-const natureBoost = ref('');
-const natureLower = ref('');
+const natureFilter = ref('');
 const total = ref(0);
 const monsters = ref<GameMonsterSummary[]>([]);
 const mintmarks = ref<GameMintmarkSummary[]>([]);
@@ -37,6 +41,7 @@ const error = ref('');
 const searched = ref(false);
 const info = ref<GameDataInfo | null>(null);
 const updateState = ref<'idle' | 'checking' | 'downloading'>('idle');
+const listEl = ref<HTMLElement | null>(null);
 
 usePersistedRefs({
     kind,
@@ -44,8 +49,7 @@ usePersistedRefs({
     mintmarkQuery,
     natureQuery,
     featureQuery,
-    natureBoost,
-    natureLower,
+    natureFilter,
 });
 
 /** 四种查询各自保留输入内容，切换时只切换到该查询自己的数据。 */
@@ -72,10 +76,16 @@ const visibleNatures = computed(() => {
     if (kind.value !== 'nature') {
         return [];
     }
-    return natures.value.filter(
-        (item) =>
-            (!natureBoost.value || item.boost === natureBoost.value) &&
-            (!natureLower.value || item.lower === natureLower.value)
+    const filter = natureFilter.value;
+    if (!filter) {
+        return natures.value;
+    }
+    if (filter === 'balance') {
+        return natures.value.filter((item) => !item.boost && !item.lower);
+    }
+    const [direction, stat] = filter.split(':');
+    return natures.value.filter((item) =>
+        direction === 'lower' ? item.lower === stat : item.boost === stat
     );
 });
 /** 同名特性按 EID 拆开显示（有的特性 0 星和升星后是不同的效果 ID），一个 EID 一张卡片。 */
@@ -223,6 +233,13 @@ watch(featureQuery, () => {
     }
 });
 
+watch(natureFilter, () => {
+    // 列表是独立滚动区，换筛选条件时回到顶部，避免留在上一个条件的底部。
+    if (listEl.value) {
+        listEl.value.scrollTop = 0;
+    }
+});
+
 onMounted(() => {
     post({ command: 'load-game-data-info' });
     post({ command: 'check-game-data', force: false });
@@ -295,6 +312,10 @@ onMessage((message) => {
 
 <template>
     <div class="container game-data-view">
+        <div class="game-data-status">
+            <span class="game-data-status-text">{{ statusText }}</span>
+            <button class="btn-small" :disabled="busy" @click="updateData">检查更新</button>
+        </div>
         <FieldGroup label="数据类型">
             <div class="inline">
                 <label v-for="item in KINDS" :key="item.value" class="choice">
@@ -308,27 +329,16 @@ onMessage((message) => {
                 <input v-model="query" type="text" :placeholder="placeholder" @keyup.enter="search" />
                 <button @click="search">搜索</button>
             </div>
-            <div v-if="kind === 'nature'" class="grid-2">
-                <div class="cell">
-                    <span class="label">提升:</span>
-                    <select v-model="natureBoost">
-                        <option value="">不限</option>
-                        <option v-for="stat in NATURE_STATS" :key="stat" :value="stat">{{ stat }}</option>
-                    </select>
-                </div>
-                <div class="cell">
-                    <span class="label">降低:</span>
-                    <select v-model="natureLower">
-                        <option value="">不限</option>
-                        <option v-for="stat in NATURE_STATS" :key="stat" :value="stat">{{ stat }}</option>
-                    </select>
-                </div>
+            <div v-if="kind === 'nature'" class="cell">
+                <span class="label">属性:</span>
+                <select v-model="natureFilter">
+                    <option value="">不限</option>
+                    <option v-for="option in NATURE_FILTERS" :key="option.value" :value="option.value">
+                        {{ option.label }}
+                    </option>
+                </select>
             </div>
         </FieldGroup>
-        <div class="game-data-status">
-            <span class="game-data-status-text">{{ statusText }}</span>
-            <button class="btn-small" :disabled="busy" @click="updateData">检查更新</button>
-        </div>
         <div v-if="error" class="game-data-tip error">加载失败：{{ error }}</div>
         <div v-else-if="loading" class="game-data-tip">搜索中…</div>
         <div v-else-if="searched && shown === 0" class="game-data-tip">无匹配结果</div>
@@ -336,7 +346,7 @@ onMessage((message) => {
             <div v-if="truncated" class="game-data-tip">
                 共 {{ total }} 条，仅显示前 {{ shown }} 条，请输入更精确的名称或ID
             </div>
-            <div class="game-data-list">
+            <div ref="listEl" class="game-data-list">
                 <div v-for="monster in visibleMonsters" :key="`monster-${monster.id}`" class="game-data-card">
                     <div class="game-data-head">
                         <span class="game-data-name">{{ monster.name }}</span>
