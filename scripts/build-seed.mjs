@@ -28,6 +28,8 @@ const FILES = {
     moves: 'unity/moves.json',
     mintmarks: 'unity/mintmark.json',
     petbook: 'unity/petbook.json',
+    nature: 'unity/nature.json',
+    feature: 'unity/new_se.json',
 };
 
 const PATCH_FILE = 'patches/moves.json';

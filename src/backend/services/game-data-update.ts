@@ -53,11 +53,45 @@ interface RawMintmarksFile {
     };
 }
 
+interface RawNature {
+    id: number;
+    name: string;
+    des: string;
+    des2: string;
+    atk?: number;
+    def?: number;
+    sp_atk?: number;
+    sp_def?: number;
+    spd?: number;
+}
+
+interface RawNaturesFile {
+    root: { nature: RawNature[] };
+}
+
+interface RawFeature {
+    /** 特性行号，全局唯一 */
+    Idx: number;
+    /** 效果类型ID，多个特性可能共用 */
+    Eid: number;
+    Desc: string;
+    Intro: string;
+    StarLevel: number;
+    /** 1/4 是普通特性，5、7 是精灵专属特性等特殊条目 */
+    Stat: number;
+}
+
+interface RawFeaturesFile {
+    NewSe: { NewSeIdx: RawFeature[] };
+}
+
 interface RawFiles {
     monsters: RawMonstersFile;
     moves: RawMovesFile;
     mintmarks: RawMintmarksFile;
     petbook: RawPetBookFile;
+    nature: RawNaturesFile;
+    feature: RawFeaturesFile;
 }
 
 interface MovePatch {
@@ -100,6 +134,8 @@ const FILES = [
     { key: 'moves', path: 'unity/moves.json' },
     { key: 'mintmarks', path: 'unity/mintmark.json' },
     { key: 'petbook', path: 'unity/petbook.json' },
+    { key: 'nature', path: 'unity/nature.json' },
+    { key: 'feature', path: 'unity/new_se.json' },
 ] as const;
 
 const DATA_ITEMS = FILES.map((file) => ({ key: file.key, path: file.path, url: () => configUrl(file.path) }));
@@ -363,14 +399,18 @@ type DownloadProgress = (increment: number, message: string) => void;
 async function downloadData(signal: AbortSignal, onProgress: DownloadProgress): Promise<RawFiles> {
     onProgress(0, '准备下载…');
     const monsters = await fetchJson<RawMonstersFile>(configUrl('unity/monsters.json'), signal, DOWNLOAD_TIMEOUT);
-    onProgress(25, '精灵数据 (1/4)');
+    onProgress(17, '精灵数据 (1/6)');
     const moves = await fetchJson<RawMovesFile>(configUrl('unity/moves.json'), signal, DOWNLOAD_TIMEOUT);
-    onProgress(25, '技能数据 (2/4)');
+    onProgress(17, '技能数据 (2/6)');
     const mintmarks = await fetchJson<RawMintmarksFile>(configUrl('unity/mintmark.json'), signal, DOWNLOAD_TIMEOUT);
-    onProgress(25, '刻印数据 (3/4)');
+    onProgress(17, '刻印数据 (3/6)');
     const petbook = await fetchJson<RawPetBookFile>(configUrl('unity/petbook.json'), signal, DOWNLOAD_TIMEOUT);
-    onProgress(25, '图鉴数据 (4/4)');
-    return { monsters, moves, mintmarks, petbook };
+    onProgress(17, '图鉴数据 (4/6)');
+    const nature = await fetchJson<RawNaturesFile>(configUrl('unity/nature.json'), signal, DOWNLOAD_TIMEOUT);
+    onProgress(16, '性格数据 (5/6)');
+    const feature = await fetchJson<RawFeaturesFile>(configUrl('unity/new_se.json'), signal, DOWNLOAD_TIMEOUT);
+    onProgress(16, '特性数据 (6/6)');
+    return { monsters, moves, mintmarks, petbook, nature, feature };
 }
 
 async function downloadPatch(signal: AbortSignal): Promise<MovePatch | undefined> {
@@ -391,6 +431,25 @@ async function fetchJson<T>(url: string, signal: AbortSignal, timeout: number): 
         throw new Error(`HTTP ${response.status}: ${url}`);
     }
     return JSON.parse(await response.text()) as T;
+}
+
+/** 性格提升/降低的属性名，平衡性格两项都为空。 */
+const NATURE_STATS: [keyof RawNature, string][] = [
+    ['atk', '攻击'],
+    ['def', '防御'],
+    ['sp_atk', '特攻'],
+    ['sp_def', '特防'],
+    ['spd', '速度'],
+];
+
+function natureStat(nature: RawNature, matches: (value: number) => boolean): string {
+    for (const [key, label] of NATURE_STATS) {
+        const value = nature[key];
+        if (typeof value === 'number' && matches(value)) {
+            return label;
+        }
+    }
+    return '';
 }
 
 /** 把官方 Unity 数据转换成搜索用的紧凑快照；导出用于离线验证。 */
@@ -464,6 +523,28 @@ export function buildGameDataSnapshot(files: RawFiles, patch?: MovePatch): GameD
         classes[String(id)] = name;
     }
 
+    const natures: GameDataSnapshot['natures'] = files.nature.root.nature.map((nature) => [
+        nature.id,
+        nature.name,
+        nature.des,
+        nature.des2,
+        natureStat(nature, (value) => value > 1),
+        natureStat(nature, (value) => value < 1),
+    ]);
+
+    // Stat 5/7 是精灵专属特性、种族值之类的特殊条目；Desc 为空的是特性强化道具。
+    const candidateFeatures = files.feature.NewSe.NewSeIdx.filter(
+        (feature) => (feature.Stat === 1 || feature.Stat === 4) && feature.Desc.trim() !== ''
+    );
+    // 只有 0 星的是特质，不算特性；特性至少有一个升星后的条目。
+    const maxStars = new Map<string, number>();
+    for (const feature of candidateFeatures) {
+        maxStars.set(feature.Desc, Math.max(maxStars.get(feature.Desc) ?? 0, feature.StarLevel));
+    }
+    const features: GameDataSnapshot['features'] = candidateFeatures
+        .filter((feature) => (maxStars.get(feature.Desc) ?? 0) > 0)
+        .map((feature) => [feature.Idx, feature.Eid, feature.Desc, feature.Intro, feature.StarLevel]);
+
     if (monsters.length < 4000 || monsters.length > 6000) {
         throw new Error(`精灵数量异常：${monsters.length}`);
     }
@@ -472,6 +553,12 @@ export function buildGameDataSnapshot(files: RawFiles, patch?: MovePatch): GameD
     }
     if (usedSkills.size < 20000) {
         throw new Error(`技能数量异常：${usedSkills.size}`);
+    }
+    if (natures.length < 10) {
+        throw new Error(`性格数量异常：${natures.length}`);
+    }
+    if (features.length < 100) {
+        throw new Error(`特性数量异常：${features.length}`);
     }
 
     return {
@@ -482,6 +569,8 @@ export function buildGameDataSnapshot(files: RawFiles, patch?: MovePatch): GameD
         classes,
         monsters,
         mintmarks,
+        natures,
+        features,
     };
 }
 

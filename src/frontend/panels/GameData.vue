@@ -1,46 +1,109 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import type { GameDataInfo, GameDataType, GameMintmarkSummary, GameMonsterSummary } from '../../shared/messages';
+import type {
+    GameDataInfo,
+    GameDataType,
+    GameFeatureSummary,
+    GameMintmarkSummary,
+    GameMonsterSummary,
+    GameNatureSummary,
+} from '../../shared/messages';
 import { onMessage, post, usePersistedRefs, warn } from '../vscode-api';
 import FieldGroup from '../components/FieldGroup.vue';
 
-const KINDS: { value: GameDataType; label: string; placeholder: string }[] = [
-    { value: 'monster', label: '精灵', placeholder: '输入精灵名称或精灵ID' },
-    { value: 'mintmark', label: '刻印', placeholder: '输入刻印名称或刻印ID' },
+const KINDS: { value: GameDataType; label: string; search: string; placeholder: string }[] = [
+    { value: 'monster', label: '精灵', search: '精灵搜索', placeholder: '输入精灵名称或精灵ID' },
+    { value: 'mintmark', label: '刻印', search: '刻印搜索', placeholder: '输入刻印名称或刻印ID' },
+    { value: 'nature', label: '性格', search: '性格搜索', placeholder: '输入名称、ID或效果关键词' },
+    { value: 'feature', label: '特性', search: '特性搜索', placeholder: '输入名称、ID或效果关键词' },
 ];
+
+const NATURE_STATS = ['攻击', '防御', '特攻', '特防', '速度'];
 
 const kind = ref<GameDataType>('monster');
 const monsterQuery = ref('');
 const mintmarkQuery = ref('');
+const natureQuery = ref('');
+const featureQuery = ref('');
+const natureBoost = ref('');
+const natureLower = ref('');
 const total = ref(0);
 const monsters = ref<GameMonsterSummary[]>([]);
 const mintmarks = ref<GameMintmarkSummary[]>([]);
+const natures = ref<GameNatureSummary[]>([]);
+const features = ref<GameFeatureSummary[]>([]);
 const loading = ref(false);
 const error = ref('');
 const searched = ref(false);
 const info = ref<GameDataInfo | null>(null);
 const updateState = ref<'idle' | 'checking' | 'downloading'>('idle');
 
-usePersistedRefs({ kind, monsterQuery, mintmarkQuery });
+usePersistedRefs({
+    kind,
+    monsterQuery,
+    mintmarkQuery,
+    natureQuery,
+    featureQuery,
+    natureBoost,
+    natureLower,
+});
 
-/** 两种查询各自保留输入内容，切换时只切换到该查询自己的数据。 */
+/** 四种查询各自保留输入内容，切换时只切换到该查询自己的数据。 */
+const QUERIES = {
+    monster: monsterQuery,
+    mintmark: mintmarkQuery,
+    nature: natureQuery,
+    feature: featureQuery,
+} as const;
+
 const query = computed({
-    get: () => (kind.value === 'monster' ? monsterQuery.value : mintmarkQuery.value),
+    get: () => QUERIES[kind.value].value,
     set: (value: string) => {
-        if (kind.value === 'monster') {
-            monsterQuery.value = value;
-        } else {
-            mintmarkQuery.value = value;
-        }
+        QUERIES[kind.value].value = value;
     },
 });
 
-const placeholder = computed(
-    () => KINDS.find((item) => item.value === kind.value)?.placeholder ?? KINDS[0].placeholder
-);
+const current = computed(() => KINDS.find((item) => item.value === kind.value) ?? KINDS[0]);
+const searchLabel = computed(() => current.value.search);
+const placeholder = computed(() => current.value.placeholder);
 const visibleMonsters = computed(() => (kind.value === 'monster' ? monsters.value : []));
 const visibleMintmarks = computed(() => (kind.value === 'mintmark' ? mintmarks.value : []));
-const shown = computed(() => visibleMonsters.value.length + visibleMintmarks.value.length);
+const visibleNatures = computed(() => {
+    if (kind.value !== 'nature') {
+        return [];
+    }
+    return natures.value.filter(
+        (item) =>
+            (!natureBoost.value || item.boost === natureBoost.value) &&
+            (!natureLower.value || item.lower === natureLower.value)
+    );
+});
+/** 同名特性按 EID 拆开显示（有的特性 0 星和升星后是不同的效果 ID），一个 EID 一张卡片。 */
+const visibleFeatures = computed(() => {
+    if (kind.value !== 'feature') {
+        return [];
+    }
+    const groups = new Map<string, { id: number; eid: number; name: string; items: GameFeatureSummary[] }>();
+    for (const item of features.value) {
+        const key = `${item.name}-${item.eid}`;
+        const group = groups.get(key);
+        if (group) {
+            group.items.push(item);
+        } else {
+            groups.set(key, { id: item.id, eid: item.eid, name: item.name, items: [item] });
+        }
+    }
+    return [...groups.values()];
+});
+const shown = computed(
+    () =>
+        visibleMonsters.value.length +
+        visibleMintmarks.value.length +
+        visibleNatures.value.length +
+        visibleFeatures.value.length
+);
+const browsesAll = computed(() => kind.value === 'nature' || kind.value === 'feature');
+const truncated = computed(() => !browsesAll.value && total.value > shown.value);
 const busy = computed(() => updateState.value === 'checking' || updateState.value === 'downloading');
 
 const STATUS_TIMEOUT = 150_000;
@@ -104,6 +167,8 @@ function clearResults(): void {
     total.value = 0;
     monsters.value = [];
     mintmarks.value = [];
+    natures.value = [];
+    features.value = [];
     error.value = '';
     loading.value = false;
     searched.value = false;
@@ -113,7 +178,7 @@ function search(): void {
     window.clearTimeout(timer);
     error.value = '';
     const text = query.value.trim();
-    if (!text) {
+    if (!text && !browsesAll.value) {
         clearResults();
         return;
     }
@@ -129,7 +194,7 @@ function scheduleSearch(): void {
 watch(kind, () => {
     window.clearTimeout(timer);
     clearResults();
-    if (query.value.trim()) {
+    if (query.value.trim() || browsesAll.value) {
         search();
     }
 });
@@ -146,10 +211,22 @@ watch(mintmarkQuery, () => {
     }
 });
 
+watch(natureQuery, () => {
+    if (kind.value === 'nature') {
+        scheduleSearch();
+    }
+});
+
+watch(featureQuery, () => {
+    if (kind.value === 'feature') {
+        scheduleSearch();
+    }
+});
+
 onMounted(() => {
     post({ command: 'load-game-data-info' });
     post({ command: 'check-game-data', force: false });
-    if (query.value.trim()) {
+    if (query.value.trim() || browsesAll.value) {
         search();
     }
 });
@@ -209,6 +286,8 @@ onMessage((message) => {
     total.value = message.total;
     monsters.value = message.monsters;
     mintmarks.value = message.mintmarks;
+    natures.value = message.natures;
+    features.value = message.features;
     loading.value = false;
     searched.value = true;
 });
@@ -224,10 +303,26 @@ onMessage((message) => {
                 </label>
             </div>
         </FieldGroup>
-        <FieldGroup :label="kind === 'monster' ? '精灵搜索' : '刻印搜索'">
+        <FieldGroup :label="searchLabel">
             <div class="input-row">
                 <input v-model="query" type="text" :placeholder="placeholder" @keyup.enter="search" />
                 <button @click="search">搜索</button>
+            </div>
+            <div v-if="kind === 'nature'" class="grid-2">
+                <div class="cell">
+                    <span class="label">提升:</span>
+                    <select v-model="natureBoost">
+                        <option value="">不限</option>
+                        <option v-for="stat in NATURE_STATS" :key="stat" :value="stat">{{ stat }}</option>
+                    </select>
+                </div>
+                <div class="cell">
+                    <span class="label">降低:</span>
+                    <select v-model="natureLower">
+                        <option value="">不限</option>
+                        <option v-for="stat in NATURE_STATS" :key="stat" :value="stat">{{ stat }}</option>
+                    </select>
+                </div>
             </div>
         </FieldGroup>
         <div class="game-data-status">
@@ -236,9 +331,9 @@ onMessage((message) => {
         </div>
         <div v-if="error" class="game-data-tip error">加载失败：{{ error }}</div>
         <div v-else-if="loading" class="game-data-tip">搜索中…</div>
-        <div v-else-if="searched && total === 0" class="game-data-tip">无匹配结果</div>
+        <div v-else-if="searched && shown === 0" class="game-data-tip">无匹配结果</div>
         <template v-else-if="searched">
-            <div v-if="total > shown" class="game-data-tip">
+            <div v-if="truncated" class="game-data-tip">
                 共 {{ total }} 条，仅显示前 {{ shown }} 条，请输入更精确的名称或ID
             </div>
             <div class="game-data-list">
@@ -272,6 +367,27 @@ onMessage((message) => {
                         <template v-else>所属系列：无</template>
                     </div>
                     <div v-if="mintmark.effect" class="game-data-sub">效果：{{ mintmark.effect }}</div>
+                </div>
+                <div v-for="nature in visibleNatures" :key="`nature-${nature.id}`" class="game-data-card">
+                    <div class="game-data-head">
+                        <span class="game-data-name">{{ nature.name }}</span>
+                        <span class="item-id">ID {{ nature.id }}</span>
+                    </div>
+                    <div v-if="nature.effect" class="game-data-sub">效果：{{ nature.effect }}</div>
+                    <div v-if="nature.detail" class="game-data-sub">{{ nature.detail }}</div>
+                </div>
+                <div
+                    v-for="group in visibleFeatures"
+                    :key="`feature-${group.name}-${group.eid}`"
+                    class="game-data-card"
+                >
+                    <div class="game-data-head">
+                        <span class="game-data-name">{{ group.name }}</span>
+                        <span class="item-id">ID {{ group.id }} · EID {{ group.eid }}</span>
+                    </div>
+                    <div v-for="item in group.items" :key="item.id" class="game-data-sub">
+                        {{ item.star }} 星<template v-if="item.effect">：{{ item.effect }}</template>
+                    </div>
                 </div>
             </div>
         </template>
