@@ -16,9 +16,32 @@ interface IndexedMintmark {
     series: { id: number; name: string } | null;
 }
 
+interface IndexedNature {
+    id: number;
+    name: string;
+    lower: string;
+    effect: string;
+    detail: string;
+    boost: string;
+    weaken: string;
+}
+
+interface IndexedFeature {
+    /** 特性行号，全局唯一 */
+    id: number;
+    /** 效果类型ID，多个特性可能共用 */
+    eid: number;
+    name: string;
+    lower: string;
+    effect: string;
+    star: number;
+}
+
 interface GameDataIndex {
     monsters: IndexedMonster[];
     mintmarks: IndexedMintmark[];
+    natures: IndexedNature[];
+    features: IndexedFeature[];
 }
 
 /** 从官方 Unity 数据转换而来的紧凑快照；更新快照存放于 globalStorage，内置种子随扩展发布。 */
@@ -30,6 +53,10 @@ export interface GameDataSnapshot {
     classes: Record<string, string>;
     monsters: [number, string, number[]][];
     mintmarks: [number, string, string, number | null][];
+    /** [性格ID, 名称, 效果, 数值说明, 提升属性, 降低属性] */
+    natures?: ([number, string, string, string] | [number, string, string, string, string, string])[];
+    /** [特性行号, 效果ID, 名称, 效果, 星级] */
+    features?: ([number, string, string, number] | [number, number, string, string, number])[];
     /** 仅内置 seed 使用：记录生成时的 ETag，首次检查时可直接判定为最新。 */
     check?: { host: string; etags: Record<string, string> };
 }
@@ -119,20 +146,66 @@ export async function searchGameData(
 ): Promise<GameSearchPayload> {
     const index = await loadGameData(context);
     const text = query.trim();
-    if (!text) {
-        return { total: 0, monsters: [], mintmarks: [] };
+    const empty: GameSearchPayload = { total: 0, monsters: [], mintmarks: [], natures: [], features: [] };
+    // 性格和特性数量少，空搜索时直接列出全部，方便按效果浏览。
+    const browsesAll = kind === 'nature' || kind === 'feature';
+    if (!text && !browsesAll) {
+        return empty;
     }
 
     const numeric = /^\d+$/.test(text) ? Number(text) : undefined;
     const lower = text.toLowerCase();
+
+    if (kind === 'nature') {
+        const matched = index.natures.filter((item) =>
+            numeric === undefined
+                ? item.lower.includes(lower) ||
+                  item.effect.toLowerCase().includes(lower) ||
+                  item.detail.toLowerCase().includes(lower)
+                : item.id === numeric
+        );
+        return {
+            ...empty,
+            total: matched.length,
+            natures: matched.map((item) => ({
+                id: item.id,
+                name: item.name,
+                effect: item.effect,
+                detail: item.detail,
+                boost: item.boost,
+                lower: item.weaken,
+            })),
+        };
+    }
+
+    if (kind === 'feature') {
+        const matched = index.features
+            .filter((item) =>
+                numeric === undefined
+                    ? item.lower.includes(lower) || item.effect.toLowerCase().includes(lower)
+                    : item.id === numeric || item.eid === numeric
+            )
+            .sort((a, b) => a.name.localeCompare(b.name, 'zh') || a.star - b.star);
+        return {
+            ...empty,
+            total: matched.length,
+            features: matched.map((item) => ({
+                id: item.id,
+                eid: item.eid,
+                name: item.name,
+                effect: item.effect,
+                star: item.star,
+            })),
+        };
+    }
 
     if (kind === 'mintmark') {
         const matched = index.mintmarks.filter((item) =>
             numeric === undefined ? item.lower.includes(lower) : item.id === numeric
         );
         return {
+            ...empty,
             total: matched.length,
-            monsters: [],
             mintmarks: matched.slice(0, RESULT_LIMIT).map((item) => ({
                 id: item.id,
                 name: item.name,
@@ -146,9 +219,9 @@ export async function searchGameData(
         numeric === undefined ? item.lower.includes(lower) : item.id === numeric
     );
     return {
+        ...empty,
         total: matched.length,
         monsters: matched.slice(0, RESULT_LIMIT).map((item) => ({ id: item.id, name: item.name, moves: item.moves })),
-        mintmarks: [],
     };
 }
 
@@ -210,6 +283,27 @@ function isValidSnapshot(value: unknown): value is GameDataSnapshot {
                 typeof item[1] === 'string' &&
                 typeof item[2] === 'string' &&
                 (item[3] === null || typeof item[3] === 'number')
+        ) &&
+        (snapshot.natures ?? []).every(
+            (item) =>
+                Array.isArray(item) &&
+                (item.length === 4 || item.length === 6) &&
+                typeof item[0] === 'number' &&
+                typeof item[1] === 'string' &&
+                typeof item[2] === 'string' &&
+                typeof item[3] === 'string'
+        ) &&
+        (snapshot.features ?? []).every(
+            (item) =>
+                Array.isArray(item) &&
+                (item.length === 4 || item.length === 5) &&
+                typeof item[0] === 'number' &&
+                (item.length === 5
+                    ? typeof item[1] === 'number' &&
+                      typeof item[2] === 'string' &&
+                      typeof item[3] === 'string' &&
+                      typeof item[4] === 'number'
+                    : typeof item[1] === 'string' && typeof item[2] === 'string' && typeof item[3] === 'number')
         )
     );
 }
@@ -232,5 +326,34 @@ function snapshotToIndex(snapshot: GameDataSnapshot): GameDataIndex {
                 series:
                     classId === null ? null : { id: classId, name: snapshot.classes[String(classId)] ?? '未知系列' },
             })),
+        natures: (snapshot.natures ?? []).map(([id, name, effect, detail, boost, weaken]) => ({
+            id,
+            name,
+            lower: name.toLowerCase(),
+            effect,
+            detail,
+            boost: boost ?? '',
+            weaken: weaken ?? '',
+        })),
+        features: (snapshot.features ?? []).map((item) =>
+            item.length === 5
+                ? {
+                      id: item[0],
+                      eid: item[1],
+                      name: item[2],
+                      lower: item[2].toLowerCase(),
+                      effect: item[3],
+                      star: item[4],
+                  }
+                : {
+                      // 旧快照只有效果ID，行号退回效果ID
+                      id: item[0],
+                      eid: item[0],
+                      name: item[1],
+                      lower: item[1].toLowerCase(),
+                      effect: item[2],
+                      star: item[3],
+                  }
+        ),
     };
 }

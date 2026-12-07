@@ -18,7 +18,7 @@ export interface CompletionStat {
 
 export type ImportFileKind = 'custom-attack' | 'custom-magic';
 
-export type GameDataType = 'monster' | 'mintmark';
+export type GameDataType = 'monster' | 'mintmark' | 'nature' | 'feature';
 
 export interface GameMoveSummary {
     id: number;
@@ -38,10 +38,33 @@ export interface GameMintmarkSummary {
     series: { id: number; name: string } | null;
 }
 
+export interface GameNatureSummary {
+    id: number;
+    name: string;
+    effect: string;
+    detail: string;
+    /** 提升的属性名，平衡性格为空 */
+    boost: string;
+    /** 降低的属性名，平衡性格为空 */
+    lower: string;
+}
+
+export interface GameFeatureSummary {
+    /** 特性行号，全局唯一 */
+    id: number;
+    /** 效果ID，多个特性可能共用 */
+    eid: number;
+    name: string;
+    effect: string;
+    star: number;
+}
+
 export interface GameSearchPayload {
     total: number;
     monsters: GameMonsterSummary[];
     mintmarks: GameMintmarkSummary[];
+    natures: GameNatureSummary[];
+    features: GameFeatureSummary[];
 }
 
 export type GameDataInfoSource = 'bundled' | 'snapshot';

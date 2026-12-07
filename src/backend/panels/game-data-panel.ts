@@ -90,7 +90,9 @@ export const gameDataPanel: PanelDescriptor = {
             return;
         }
 
-        const kind: GameDataType = message.kind === 'mintmark' ? 'mintmark' : 'monster';
+        const requested = typeof message.kind === 'string' ? message.kind : '';
+        const kind: GameDataType =
+            requested === 'mintmark' || requested === 'nature' || requested === 'feature' ? requested : 'monster';
         const query = typeof message.query === 'string' ? message.query : '';
 
         try {
